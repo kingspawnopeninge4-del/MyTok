@@ -6,6 +6,7 @@ import {
   Alert,
   Animated,
   FlatList,
+  GestureResponderEvent,
   Image,
   KeyboardAvoidingView,
   Pressable,
@@ -141,7 +142,7 @@ export default function VideoViewer({
 }) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { height } = useWindowDimensions();
+  const { height, width } = useWindowDimensions();
   const { session } = useAuth();
   const me = session ? session.user.id : null;
   const isOwner = me !== null && me === owner.id;
@@ -189,6 +190,12 @@ export default function VideoViewer({
 
   const popOpacity = useRef(new Animated.Value(0)).current;
   const popScale = useRef(new Animated.Value(0.3)).current;
+  const [likePosition, setLikePosition] = useState({ x: width / 2, y: height / 2 });
+  const [fastLocked, setFastLocked] = useState(false);
+  const fastRef = useRef(false);
+  const fastLockedRef = useRef(false);
+  const touchStartY = useRef<number | null>(null);
+  const dragHandled = useRef(false);
   const counted = useRef(false);
   const lastTap = useRef(0);
   const tapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -259,11 +266,9 @@ export default function VideoViewer({
     let cancelled = false;
     async function load() {
       try {
-        const l = await supabase
-          .from('video_reactions')
-          .select('*', { count: 'exact', head: true })
-          .eq('video_id', video.id)
-          .eq('kind', 'like');
+        const l = await supabase.rpc('get_video_like_count', {
+          p_video_id: video.id,
+        });
         const c = await supabase
           .from('video_comments')
           .select('*', { count: 'exact', head: true })
@@ -275,7 +280,7 @@ export default function VideoViewer({
         if (cancelled) {
           return;
         }
-        setLikes(l.count ?? 0);
+        setLikes(typeof l.data === 'number' ? l.data : 0);
         setCommentCount(c.count ?? 0);
         setReposts(rp.count ?? 0);
 
@@ -560,7 +565,11 @@ export default function VideoViewer({
     }
   };
 
-  const popLike = () => {
+  const popLike = (x: number, y: number) => {
+    setLikePosition({
+      x: Math.max(50, Math.min(width - 50, x)),
+      y: Math.max(50, Math.min(height - 50, y)),
+    });
     popOpacity.setValue(1);
     popScale.setValue(0.3);
     Animated.sequence([
@@ -573,7 +582,7 @@ export default function VideoViewer({
     ]).start();
   };
 
-  const handleTap = () => {
+  const handleTap = (event: GestureResponderEvent) => {
     const now = Date.now();
     if (now - lastTap.current < 300) {
       if (tapTimer.current) {
@@ -587,7 +596,7 @@ export default function VideoViewer({
       if (reaction !== 'like') {
         applyReaction('like');
       }
-      popLike();
+      popLike(event.nativeEvent.locationX, event.nativeEvent.locationY);
     } else {
       lastTap.current = now;
       tapTimer.current = setTimeout(() => {
@@ -602,16 +611,51 @@ export default function VideoViewer({
       clearTimeout(tapTimer.current);
       tapTimer.current = null;
     }
+    if (fastLockedRef.current) {
+      return;
+    }
+    fastRef.current = true;
     player.playbackRate = 2;
     setFast(true);
   };
 
-  const stopFast = () => {
-    if (!fast) {
+  const handleTouchStart = (event: GestureResponderEvent) => {
+    touchStartY.current = event.nativeEvent.pageY;
+    dragHandled.current = false;
+  };
+
+  const handleTouchMove = (event: GestureResponderEvent) => {
+    if (touchStartY.current === null || dragHandled.current) {
       return;
     }
-    player.playbackRate = speed;
-    setFast(false);
+
+    const pulledDown = event.nativeEvent.pageY - touchStartY.current;
+    if (pulledDown < 70) {
+      return;
+    }
+
+    if (fastLockedRef.current) {
+      dragHandled.current = true;
+      fastLockedRef.current = false;
+      setFastLocked(false);
+      fastRef.current = false;
+      setFast(false);
+      player.playbackRate = speed;
+    } else if (fastRef.current) {
+      dragHandled.current = true;
+      fastLockedRef.current = true;
+      setFastLocked(true);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (fastRef.current && !fastLockedRef.current) {
+      fastRef.current = false;
+      setFast(false);
+      player.playbackRate = speed;
+    }
+    touchStartY.current = null;
+    dragHandled.current = false;
   };
 
   const heading = video.title !== '' ? video.title : video.caption;
@@ -628,7 +672,10 @@ export default function VideoViewer({
         style={StyleSheet.absoluteFill}
         onPress={handleTap}
         onLongPress={startFast}
-        onPressOut={stopFast}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
         delayLongPress={250}
       />
 
@@ -643,8 +690,13 @@ export default function VideoViewer({
       <Animated.View
         pointerEvents="none"
         style={[
-          styles.centerWrap,
-          { opacity: popOpacity, transform: [{ scale: popScale }] },
+          styles.likePop,
+          {
+            left: likePosition.x - 50,
+            top: likePosition.y - 50,
+            opacity: popOpacity,
+            transform: [{ scale: popScale }],
+          },
         ]}
       >
         <MaterialCommunityIcons name="thumb-up" size={100} color="#3ea6ff" />
@@ -659,6 +711,9 @@ export default function VideoViewer({
             <MaterialCommunityIcons name="fast-forward" size={16} color="white" />
             <Text style={styles.fastText}>2x</Text>
           </View>
+          <Text style={styles.fastHint}>
+            {fastLocked ? 'Pull down to return to normal speed' : 'Pull down to lock 2× speed'}
+          </Text>
         </View>
       )}
 
@@ -671,10 +726,12 @@ export default function VideoViewer({
       </Pressable>
 
       <View
-        pointerEvents="none"
-        style={[styles.info, { paddingBottom: insets.bottom + 24 }]}
+        pointerEvents="box-none"
+        style={[styles.info, { paddingBottom: Math.max(4, insets.bottom - 12) }]}
       >
-        <Text style={styles.username}>@{owner.username}</Text>
+        <Pressable onPress={() => router.push({ pathname: '/user/[id]', params: { id: owner.id } })} hitSlop={8}>
+          <Text style={styles.username}>@{owner.username}</Text>
+        </Pressable>
         <View style={styles.viewsRow}>
           <MaterialCommunityIcons name="play" size={18} color="white" />
           <Text style={styles.viewsText}>{formatCount(views)} views</Text>
@@ -699,7 +756,7 @@ export default function VideoViewer({
 
       <View
         pointerEvents="box-none"
-        style={[styles.actions, { bottom: insets.bottom + 20 }]}
+        style={[styles.actions, { bottom: Math.max(0, insets.bottom - 16) }]}
       >
         <Pressable style={styles.avatarWrap} onPress={toggleFollow}>
           <View style={styles.avatarRing}>
@@ -937,6 +994,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  likePop: {
+    position: 'absolute',
+    width: 100,
+    height: 100,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   pausedCircle: {
     width: 90,
     height: 90,
@@ -946,6 +1010,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   fastWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+  fastHint: {
+    color: 'white',
+    fontSize: 12,
+    fontWeight: '600',
+    marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    textAlign: 'center',
+  },
   fastBadge: {
     flexDirection: 'row',
     alignItems: 'center',

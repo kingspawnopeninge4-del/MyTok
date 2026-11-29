@@ -1,56 +1,79 @@
-# Welcome to your Expo app 👋
+# MyTok 1.0.1
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+MyTok is a React Native / Expo short-video social app using Supabase for authentication, profiles, media records, likes, saves, reposts, comments and follows.
 
-## Get started
+## What's included in this update
 
-1. Install dependencies
+- **Private Saved collection** on your own profile.
+- **Private Liked collection** on your own profile. The database migration restricts reaction rows to their owner; an aggregate RPC keeps public like counts working.
+- **Public Reposts collection** on your profile and on public creator profiles.
+- **Working direct messages** backed by `public.direct_messages`, with inbox grouping, read receipts, realtime inbox updates and a user picker.
+- **Activity notifications** for likes, comments, follows, reposts and direct messages, with unread state, read-all and realtime updates.
+- **Working creator and video search**. Account results open public profiles; video results open the video viewer; hashtag searches use `#tag`.
+- Public creator profile pages with follow/message actions, videos and reposts.
+- Fixed the broken previous patch packaging: the original `video-viewer.tsx` was restored from the source archive.
+- Re-applied the Android feed layout offsets: profile/caption block and right-side controls moved down by approximately 36 dp, and the Following / For You header moved down by 10 dp.
+- Replaced the Expo starter launcher icon and splash image with the MyTok logo; set the visible app name to **MyTok**.
+- Android build version is now **1.0.1 (versionCode 2)** so it can be installed as an update to 1.0.0.
 
-   ```bash
-   npm install
-   ```
+## Important first step: apply the Supabase migration
 
-2. Start the app
+The new DM and notifications screens require new database objects. Existing app features also rely on tables already present in your Supabase project (`profiles`, `videos`, `video_comments`, `video_reactions`, `video_reposts`, `saved_videos`, and `follows`).
 
-   ```bash
-   npx expo start
-   ```
+1. Open the Supabase dashboard for the project configured in `src/lib/supabase.ts`.
+2. Open **SQL Editor** and create a new query.
+3. Copy the complete contents of `supabase/migrations/202611260001_social_features.sql` into the editor.
+4. Run it once and check that Supabase reports success.
+5. In **Database → Replication**, confirm Realtime is enabled for `direct_messages` and `notifications` if you want live inbox/activity refresh. The migration attempts to add both tables to `supabase_realtime` automatically.
 
-In the output, you'll find options to open the app in a
+The migration creates:
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+- `direct_messages` with participant-only row access, sender-only inserts and recipient-only read-receipt updates.
+- `notifications` with recipient-only access and server-side triggers for likes, comments, follows, reposts and DMs.
+- private `saved_videos` policies and private `video_reactions` membership policies.
+- public read access for repost records while only the account owner may create/remove their repost.
+- `get_video_like_count(p_video_id)` so like totals can be shown without exposing who liked a video.
 
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+**Run the migration against a backup or staging database first if your existing app already has custom Supabase policies.** It replaces all existing RLS policies on `saved_videos`, `video_reactions`, and `video_reposts` with the explicit policies in this migration. It does not delete existing rows.
 
-## Get a fresh project
+## Install dependencies and run locally
 
-When you're ready, run:
+Use Node.js LTS and npm.
 
 ```bash
-npm run reset-project
+npm ci
+npx expo-doctor
+npx tsc --noEmit
+npx expo start
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+To test the Android app in Expo Go, scan the Metro QR code. Native app icon and final splash-screen behavior must be checked in a standalone build, not Expo Go.
 
-### Other setup steps
+## Build a new Android APK
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+The `preview` profile already produces an APK.
 
-## Learn more
+```powershell
+npx eas-cli build --platform android --profile preview --clear-cache
+```
 
-To learn more about developing your project with Expo, look at the following resources:
+The build uploads the project to EAS and produces an APK artifact. After the build finishes, run:
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+```powershell
+npx eas-cli build:list --platform android --status finished --limit 5
+npx eas-cli build:view YOUR_REAL_BUILD_UUID
+```
 
-## Join the community
+Use the **Application Archive URL** ending in `.apk` for a direct download. Do not share your Expo password or access token. Test the APK on a real Android device before distributing it.
 
-Join our community of developers creating universal apps.
+## Supabase configuration and security
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+`src/lib/supabase.ts` contains the project's Supabase URL and a publishable/anon key. This key is expected to be present in a client app; it is **not** a service-role key. Never put a Supabase `service_role` key, database password, or other privileged secret in this repository or APK.
+
+RLS is essential. Any new Supabase table added later must have appropriate policies before release. The current migration protects direct messages, notifications, saved items, liked-video membership and repost writes. Review the rest of the existing tables and Storage bucket policies in the dashboard before inviting the public.
+
+## Current scope and production work still needed
+
+This update adds functional in-app DMs and activity notifications. It does **not** implement end-to-end encryption or native push notifications. DMs are stored in Supabase and protected by participant-only RLS; they are not end-to-end encrypted. Notifications appear inside the app while the user can access the service; native push delivery still needs Expo Notifications credentials and user permission flows.
+
+A production social network also needs operational work beyond client code: content moderation and reporting review, blocking/muting, spam/abuse rate limits, account deletion/data export, privacy policy and terms, upload transcoding/CDN, analytics, backups, support, and load/security testing. The app should be treated as an expanded beta until these are implemented and the database policies are reviewed.

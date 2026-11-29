@@ -1,5 +1,6 @@
-import { useNavigation } from 'expo-router';
+import { useNavigation, useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import {
   ActivityIndicator,
   FlatList,
@@ -81,6 +82,7 @@ export default function HomeScreen() {
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
+  const router = useRouter();
   const { session, profileVersion } = useAuth();
   const me = session ? session.user.id : null;
 
@@ -91,6 +93,7 @@ export default function HomeScreen() {
   const [listHeight, setListHeight] = useState(height);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
 
   const reqId = useRef(0);
   const busy = useRef(false);
@@ -98,6 +101,31 @@ export default function HomeScreen() {
   const itemsRef = useRef<FeedItem[]>([]);
   itemsRef.current = items;
   const followIds = useRef<string[]>([]);
+
+  useEffect(() => {
+    if (!me) {
+      setUnreadNotifications(0);
+      return;
+    }
+    let cancelled = false;
+    const refreshUnread = async () => {
+      const { count } = await supabase
+        .from('notifications')
+        .select('id', { count: 'exact', head: true })
+        .eq('recipient_id', me)
+        .eq('is_read', false);
+      if (!cancelled) setUnreadNotifications(count ?? 0);
+    };
+    void refreshUnread();
+    const channel = supabase
+      .channel(`home-notification-count-${me}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications', filter: `recipient_id=eq.${me}` }, () => void refreshUnread())
+      .subscribe();
+    return () => {
+      cancelled = true;
+      void supabase.removeChannel(channel);
+    };
+  }, [me]);
 
   useEffect(() => {
     const unsubFocus = navigation.addListener('focus', () => setFocused(true));
@@ -340,7 +368,7 @@ export default function HomeScreen() {
 
       <View
         pointerEvents="box-none"
-        style={[styles.header, { paddingTop: insets.top + 8 }]}
+        style={[styles.header, { paddingTop: insets.top + 18 }]}
       >
         <Pressable onPress={() => switchTab('following')} hitSlop={10}>
           <Text
@@ -362,6 +390,14 @@ export default function HomeScreen() {
           </Text>
         </Pressable>
       </View>
+      <Pressable
+        style={[styles.notificationButton, { top: insets.top + 7 }]}
+        onPress={() => router.push('/notifications')}
+        hitSlop={10}
+      >
+        <MaterialCommunityIcons name="bell-outline" size={24} color="white" />
+        {unreadNotifications > 0 ? <View style={styles.notificationDot}><Text style={styles.notificationDotText}>{unreadNotifications > 9 ? '9+' : unreadNotifications}</Text></View> : null}
+      </Pressable>
     </View>
   );
 }
@@ -402,6 +438,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
   },
+  notificationButton: { position: 'absolute', right: 18, width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
+  notificationDot: { position: 'absolute', top: 0, right: -1, minWidth: 16, height: 16, paddingHorizontal: 3, borderRadius: 8, backgroundColor: '#ff2d55', alignItems: 'center', justifyContent: 'center' },
+  notificationDotText: { color: 'white', fontSize: 9, fontWeight: 'bold' },
   headerInactive: {
     color: 'rgba(255,255,255,0.65)',
     fontSize: 17,

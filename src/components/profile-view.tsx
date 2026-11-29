@@ -16,7 +16,7 @@ import {
 
 import PostViewer, { PostRow } from '@/components/post-viewer';
 import StatusViewer, { StatusItem } from '@/components/status-viewer';
-import VideoViewer, { ViewerVideo } from '@/components/video-viewer';
+import VideoViewer, { ViewerOwner, ViewerVideo } from '@/components/video-viewer';
 import { useAuth } from '@/lib/auth';
 import { uploadAvatar } from '@/lib/avatar';
 import { formatCount } from '@/lib/format';
@@ -54,8 +54,11 @@ type RawVideo = {
 };
 
 type GridItem =
-  | { kind: 'video'; at: string; v: VideoRow }
+  | { kind: 'video'; at: string; v: VideoRow; owner: ViewerOwner }
   | { kind: 'post'; at: string; p: PostRow };
+type CollectionTab = 'videos' | 'reposts' | 'liked' | 'saved';
+type CollectionRawVideo = RawVideo & { user_id: string };
+type CollectionVideo = { video: VideoRow; owner: ViewerOwner };
 
 const VIDEO_FIELDS =
   'id,url,caption,title,description,hashtags,thumbnail_url,views,shares,created_at,keep_original,sound_start,sound_length,sounds(title,url)';
@@ -159,11 +162,15 @@ function makeStyles(c: Colors) {
     error: { color: '#ff6b6b', marginTop: 10, fontSize: 14 },
     tabBar: {
       marginTop: 24,
-      paddingVertical: 12,
-      alignItems: 'center',
+      paddingTop: 8,
+      flexDirection: 'row',
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: c.border,
     },
+    collectionTab: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 9, gap: 3, borderBottomWidth: 2, borderBottomColor: 'transparent' },
+    collectionTabActive: { borderBottomColor: c.accent },
+    collectionLabel: { fontSize: 11, fontWeight: '600' },
+    privateHint: { color: c.subtext, fontSize: 9 },
     emptyWrap: { alignItems: 'center', paddingTop: 40 },
     emptyTitle: {
       color: c.text,
@@ -235,11 +242,15 @@ export default function ProfileView({
   const [following, setFollowing] = useState(0);
   const [videos, setVideos] = useState<VideoRow[]>([]);
   const [posts, setPosts] = useState<PostRow[]>([]);
+  const [repostedVideos, setRepostedVideos] = useState<CollectionVideo[]>([]);
+  const [likedVideos, setLikedVideos] = useState<CollectionVideo[]>([]);
+  const [savedVideos, setSavedVideos] = useState<CollectionVideo[]>([]);
+  const [collectionTab, setCollectionTab] = useState<CollectionTab>('videos');
   const [statuses, setStatuses] = useState<StatusItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  const [openedVideo, setOpenedVideo] = useState<VideoRow | null>(null);
+  const [openedVideo, setOpenedVideo] = useState<(VideoRow & { owner: ViewerOwner }) | null>(null);
   const [openedPost, setOpenedPost] = useState<PostRow | null>(null);
   const [statusOpen, setStatusOpen] = useState(false);
 
@@ -252,36 +263,16 @@ export default function ProfileView({
 
   const loadData = async (): Promise<void> => {
     try {
-      const [p, fr, fg, v, po, st] = await Promise.all([
-        supabase
-          .from('profiles')
-          .select('username,bio,avatar_url')
-          .eq('id', userId)
-          .maybeSingle(),
-        supabase
-          .from('follows')
-          .select('*', { count: 'exact', head: true })
-          .eq('following_id', userId),
-        supabase
-          .from('follows')
-          .select('*', { count: 'exact', head: true })
-          .eq('follower_id', userId),
-        supabase
-          .from('videos')
-          .select(VIDEO_FIELDS)
-          .eq('user_id', userId)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('posts')
-          .select('id,title,description,hashtags,image_urls,created_at')
-          .eq('user_id', userId)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('statuses')
-          .select('id,media_url,media_type,caption,created_at')
-          .eq('user_id', userId)
-          .gt('expires_at', new Date().toISOString())
-          .order('created_at', { ascending: true }),
+      const [p, fr, fg, v, po, st, saved, liked, reposted] = await Promise.all([
+        supabase.from('profiles').select('username,bio,avatar_url').eq('id', userId).maybeSingle(),
+        supabase.from('follows').select('*', { count: 'exact', head: true }).eq('following_id', userId),
+        supabase.from('follows').select('*', { count: 'exact', head: true }).eq('follower_id', userId),
+        supabase.from('videos').select(VIDEO_FIELDS).eq('user_id', userId).order('created_at', { ascending: false }),
+        supabase.from('posts').select('id,title,description,hashtags,image_urls,created_at').eq('user_id', userId).order('created_at', { ascending: false }),
+        supabase.from('statuses').select('id,media_url,media_type,caption,created_at').eq('user_id', userId).gt('expires_at', new Date().toISOString()).order('created_at', { ascending: true }),
+        supabase.from('saved_videos').select('video_id').eq('user_id', userId),
+        supabase.from('video_reactions').select('video_id').eq('user_id', userId).eq('kind', 'like'),
+        supabase.from('video_reposts').select('video_id').eq('user_id', userId),
       ]);
       setProfile(p.data ?? null);
       setFollowers(fr.count ?? 0);
@@ -289,6 +280,40 @@ export default function ProfileView({
       setVideos(((v.data ?? []) as unknown as RawVideo[]).map(toVideo));
       setPosts((po.data ?? []) as PostRow[]);
       setStatuses((st.data ?? []) as StatusItem[]);
+
+      // Fetch collection videos in one request, then restore each collection's saved order.
+      const savedIds = (saved.data ?? []).map((row: { video_id: string }) => row.video_id);
+      const likedIds = (liked.data ?? []).map((row: { video_id: string }) => row.video_id);
+      const repostIds = (reposted.data ?? []).map((row: { video_id: string }) => row.video_id);
+      const collectionIds = [...new Set([...savedIds, ...likedIds, ...repostIds])];
+      let collectionMap = new Map<string, CollectionVideo>();
+      if (collectionIds.length > 0) {
+        const { data: collectionRows, error: collectionError } = await supabase
+          .from('videos')
+          .select(`${VIDEO_FIELDS},user_id`)
+          .in('id', collectionIds);
+        if (collectionError) throw collectionError;
+        const rawCollectionRows = (collectionRows ?? []) as unknown as CollectionRawVideo[];
+        const ownerIds = [...new Set(rawCollectionRows.map((row) => row.user_id))];
+        const { data: ownerProfiles, error: ownerError } = ownerIds.length
+          ? await supabase.from('profiles').select('id,username,avatar_url').in('id', ownerIds)
+          : { data: [], error: null };
+        if (ownerError) throw ownerError;
+        const profilesById = new Map<string, { username: string; avatar_url: string | null }>();
+        (ownerProfiles ?? []).forEach((ownerProfile: { id: string; username: string; avatar_url: string | null }) => profilesById.set(ownerProfile.id, ownerProfile));
+        const collectionEntries: [string, CollectionVideo][] = rawCollectionRows.map((row) => {
+          const ownerProfile = profilesById.get(row.user_id);
+          return [row.id, {
+            video: toVideo(row),
+            owner: { id: row.user_id, username: ownerProfile?.username ?? 'user', avatar_url: ownerProfile?.avatar_url ?? null },
+          }];
+        });
+        collectionMap = new Map<string, CollectionVideo>(collectionEntries);
+      }
+      const restoreOrder = (ids: string[]) => ids.map((id) => collectionMap.get(id)).filter(Boolean) as CollectionVideo[];
+      setSavedVideos(restoreOrder(savedIds));
+      setLikedVideos(restoreOrder(likedIds));
+      setRepostedVideos(restoreOrder(repostIds));
     } catch {
       // keep whatever we have
     } finally {
@@ -382,10 +407,13 @@ export default function ProfileView({
   const shownAvatar = newUri ?? (profile ? profile.avatar_url : null);
   const hasStatus = statuses.length > 0;
 
+  const ownOwner: ViewerOwner = { id: userId, username: name, avatar_url: profile?.avatar_url ?? null };
   const items: GridItem[] = [
-    ...videos.map((v) => ({ kind: 'video' as const, at: v.created_at, v })),
+    ...videos.map((v) => ({ kind: 'video' as const, at: v.created_at, v, owner: ownOwner })),
     ...posts.map((p) => ({ kind: 'post' as const, at: p.created_at, p })),
   ].sort((a, b) => (a.at < b.at ? 1 : -1));
+  const collectionItems: GridItem[] = (collectionTab === 'reposts' ? repostedVideos : collectionTab === 'liked' ? likedVideos : savedVideos).map((entry) => ({ kind: 'video' as const, at: entry.video.created_at, v: entry.video, owner: entry.owner }));
+  const visibleItems = collectionTab === 'videos' ? items : collectionItems;
 
   return (
     <>
@@ -499,33 +527,40 @@ export default function ProfileView({
         </View>
 
         <View style={s.tabBar}>
-          <MaterialCommunityIcons
-            name="view-grid-outline"
-            size={24}
-            color={colors.text}
-          />
+          {([
+            ['videos', 'view-grid-outline', 'Videos'],
+            ['reposts', 'repeat', 'Reposts'],
+            ['liked', 'heart-outline', 'Liked'],
+            ['saved', 'bookmark-outline', 'Saved'],
+          ] as const).map(([key, icon, label]) => (
+            <Pressable key={key} style={[s.collectionTab, collectionTab === key && s.collectionTabActive]} onPress={() => setCollectionTab(key)}>
+              <MaterialCommunityIcons name={icon} size={20} color={collectionTab === key ? colors.text : colors.subtext} />
+              <Text style={[s.collectionLabel, { color: collectionTab === key ? colors.text : colors.subtext }]}>{label}</Text>
+              {(key === 'liked' || key === 'saved') ? <Text style={s.privateHint}>Only you</Text> : null}
+            </Pressable>
+          ))}
         </View>
 
-        {items.length === 0 ? (
+        {visibleItems.length === 0 ? (
           <View style={s.emptyWrap}>
             <MaterialCommunityIcons
               name="video-outline"
               size={44}
               color="#888"
             />
-            <Text style={s.emptyTitle}>No posts yet</Text>
+            <Text style={s.emptyTitle}>{collectionTab === 'videos' ? 'No posts yet' : collectionTab === 'reposts' ? 'No reposts yet' : collectionTab === 'liked' ? 'No liked videos yet' : 'No saved videos yet'}</Text>
             <Text style={s.emptySub}>
-              Videos and photos you post will show up here.
+              {collectionTab === 'videos' ? 'Videos and photos you post will show up here.' : collectionTab === 'reposts' ? 'Videos you repost will appear here for everyone to see.' : collectionTab === 'liked' ? 'Videos you like are private and only visible to you.' : 'Videos you save are private and only visible to you.'}
             </Text>
           </View>
         ) : (
           <View style={s.grid}>
-            {items.map((it) =>
+            {visibleItems.map((it) =>
               it.kind === 'video' ? (
                 <View key={'v' + it.v.id} style={s.tileOuter}>
                   <Pressable
                     style={s.tile}
-                    onPress={() => setOpenedVideo(it.v)}
+                    onPress={() => setOpenedVideo({ ...it.v, owner: it.owner })}
                   >
                     {it.v.thumbnail_url ? (
                       <Image
@@ -593,11 +628,7 @@ export default function ProfileView({
         {openedVideo && (
           <VideoViewer
             video={openedVideo}
-            owner={{
-              id: userId,
-              username: name,
-              avatar_url: profile ? profile.avatar_url : null,
-            }}
+            owner={openedVideo.owner}
             onClose={closeVideo}
           />
         )}
