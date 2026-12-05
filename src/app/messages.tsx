@@ -120,7 +120,7 @@ function UserPicker({
             <Text style={styles.emptyText}>
               {failed ? 'Could not search users. Try again.' : 'No users found.'}
             </Text>
-          ) : null
+          ) : undefined
         }
         renderItem={({ item }) => (
           <Pressable style={styles.conversationRow} onPress={() => onPick(item)}>

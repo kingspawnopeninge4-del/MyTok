@@ -157,6 +157,8 @@ export default function VideoViewer({
   const [views, setViews] = useState(video.views);
   const [likes, setLikes] = useState(0);
   const [reaction, setReaction] = useState<Reaction>(null);
+  const reactionRef = useRef<Reaction>(null);
+  const reactionBusyRef = useRef(false);
   const [commentCount, setCommentCount] = useState(0);
   const [shares, setShares] = useState(video.shares);
   const [reposts, setReposts] = useState(0);
@@ -191,11 +193,7 @@ export default function VideoViewer({
   const popOpacity = useRef(new Animated.Value(0)).current;
   const popScale = useRef(new Animated.Value(0.3)).current;
   const [likePosition, setLikePosition] = useState({ x: width / 2, y: height / 2 });
-  const [fastLocked, setFastLocked] = useState(false);
   const fastRef = useRef(false);
-  const fastLockedRef = useRef(false);
-  const touchStartY = useRef<number | null>(null);
-  const dragHandled = useRef(false);
   const counted = useRef(false);
   const lastTap = useRef(0);
   const tapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -306,7 +304,9 @@ export default function VideoViewer({
           if (cancelled) {
             return;
           }
-          setReaction(r.data ? (r.data.kind as Reaction) : null);
+          const loadedReaction = r.data ? (r.data.kind as Reaction) : null;
+          reactionRef.current = loadedReaction;
+          setReaction(loadedReaction);
           setSaved(sv.data !== null);
           setReposted(mine.data !== null);
 
@@ -344,36 +344,39 @@ export default function VideoViewer({
   };
 
   const applyReaction = async (next: Reaction) => {
-    if (!me) {
-      return;
-    }
-    const prev = reaction;
+    if (!me || reactionBusyRef.current) return;
+    const prev = reactionRef.current;
+    if (prev === next) return;
+
+    reactionBusyRef.current = true;
+    reactionRef.current = next;
     setReaction(next);
-    setLikes(
-      (l) => l + (next === 'like' ? 1 : 0) - (prev === 'like' ? 1 : 0)
+    setLikes((count) =>
+      Math.max(0, count + (next === 'like' ? 1 : 0) - (prev === 'like' ? 1 : 0))
     );
+
     try {
-      const res =
-        next === null
-          ? await supabase
-              .from('video_reactions')
-              .delete()
-              .eq('video_id', video.id)
-              .eq('user_id', me)
-          : await supabase
-              .from('video_reactions')
-              .upsert(
-                { video_id: video.id, user_id: me, kind: next },
-                { onConflict: 'video_id,user_id' }
-              );
-      if (res.error) {
-        throw res.error;
-      }
+      const res = next === null
+        ? await supabase
+            .from('video_reactions')
+            .delete()
+            .eq('video_id', video.id)
+            .eq('user_id', me)
+        : await supabase
+            .from('video_reactions')
+            .upsert(
+              { video_id: video.id, user_id: me, kind: next },
+              { onConflict: 'video_id,user_id' }
+            );
+      if (res.error) throw res.error;
     } catch {
+      reactionRef.current = prev;
       setReaction(prev);
-      setLikes(
-        (l) => l - (next === 'like' ? 1 : 0) + (prev === 'like' ? 1 : 0)
+      setLikes((count) =>
+        Math.max(0, count - (next === 'like' ? 1 : 0) + (prev === 'like' ? 1 : 0))
       );
+    } finally {
+      reactionBusyRef.current = false;
     }
   };
 
@@ -381,14 +384,14 @@ export default function VideoViewer({
     if (needLogin()) {
       return;
     }
-    applyReaction(reaction === 'like' ? null : 'like');
+    applyReaction(reactionRef.current === 'like' ? null : 'like');
   };
 
   const onDislike = () => {
     if (needLogin()) {
       return;
     }
-    applyReaction(reaction === 'dislike' ? null : 'dislike');
+    applyReaction(reactionRef.current === 'dislike' ? null : 'dislike');
   };
 
   const toggleSave = async () => {
@@ -566,6 +569,8 @@ export default function VideoViewer({
   };
 
   const popLike = (x: number, y: number) => {
+    popOpacity.stopAnimation();
+    popScale.stopAnimation();
     setLikePosition({
       x: Math.max(50, Math.min(width - 50, x)),
       y: Math.max(50, Math.min(height - 50, y)),
@@ -593,8 +598,8 @@ export default function VideoViewer({
       if (needLogin()) {
         return;
       }
-      if (reaction !== 'like') {
-        applyReaction('like');
+      if (reactionRef.current !== 'like') {
+        void applyReaction('like');
       }
       popLike(event.nativeEvent.locationX, event.nativeEvent.locationY);
     } else {
@@ -611,51 +616,16 @@ export default function VideoViewer({
       clearTimeout(tapTimer.current);
       tapTimer.current = null;
     }
-    if (fastLockedRef.current) {
-      return;
-    }
     fastRef.current = true;
     player.playbackRate = 2;
     setFast(true);
   };
 
-  const handleTouchStart = (event: GestureResponderEvent) => {
-    touchStartY.current = event.nativeEvent.pageY;
-    dragHandled.current = false;
-  };
-
-  const handleTouchMove = (event: GestureResponderEvent) => {
-    if (touchStartY.current === null || dragHandled.current) {
-      return;
-    }
-
-    const pulledDown = event.nativeEvent.pageY - touchStartY.current;
-    if (pulledDown < 70) {
-      return;
-    }
-
-    if (fastLockedRef.current) {
-      dragHandled.current = true;
-      fastLockedRef.current = false;
-      setFastLocked(false);
-      fastRef.current = false;
-      setFast(false);
-      player.playbackRate = speed;
-    } else if (fastRef.current) {
-      dragHandled.current = true;
-      fastLockedRef.current = true;
-      setFastLocked(true);
-    }
-  };
-
-  const handleTouchEnd = () => {
-    if (fastRef.current && !fastLockedRef.current) {
-      fastRef.current = false;
-      setFast(false);
-      player.playbackRate = speed;
-    }
-    touchStartY.current = null;
-    dragHandled.current = false;
+  const stopFast = () => {
+    if (!fastRef.current) return;
+    fastRef.current = false;
+    player.playbackRate = speed;
+    setFast(false);
   };
 
   const heading = video.title !== '' ? video.title : video.caption;
@@ -672,11 +642,8 @@ export default function VideoViewer({
         style={StyleSheet.absoluteFill}
         onPress={handleTap}
         onLongPress={startFast}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
-        delayLongPress={250}
+        onPressOut={stopFast}
+        delayLongPress={350}
       />
 
       {paused && (
@@ -711,9 +678,6 @@ export default function VideoViewer({
             <MaterialCommunityIcons name="fast-forward" size={16} color="white" />
             <Text style={styles.fastText}>2x</Text>
           </View>
-          <Text style={styles.fastHint}>
-            {fastLocked ? 'Pull down to return to normal speed' : 'Pull down to lock 2× speed'}
-          </Text>
         </View>
       )}
 
@@ -729,7 +693,7 @@ export default function VideoViewer({
         pointerEvents="box-none"
         style={[styles.info, { paddingBottom: Math.max(4, insets.bottom - 12) }]}
       >
-        <Pressable onPress={() => router.push({ pathname: '/user/[id]', params: { id: owner.id } })} hitSlop={8}>
+        <Pressable onPress={() => router.push(`/user/${owner.id}`)} hitSlop={8}>
           <Text style={styles.username}>@{owner.username}</Text>
         </Pressable>
         <View style={styles.viewsRow}>
@@ -1010,18 +974,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   fastWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
-  fastHint: {
-    color: 'white',
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 14,
-    overflow: 'hidden',
-    backgroundColor: 'rgba(0,0,0,0.65)',
-    textAlign: 'center',
-  },
   fastBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1130,7 +1082,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     backgroundColor: 'rgba(255,255,255,0.25)',
   },
- overlay: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end' },
+  overlay: { ...StyleSheet.absoluteFill, justifyContent: 'flex-end' },
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' },
   sheet: {
     backgroundColor: '#1c1c1e',
