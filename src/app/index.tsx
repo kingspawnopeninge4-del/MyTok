@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
+  Modal,
   Pressable,
   StyleSheet,
   Text,
@@ -13,6 +14,8 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import NotificationsPanel from '@/components/notifications-panel';
+import { useProfileTarget } from '@/lib/profile-modal';
 import VideoViewer, {
   ViewerOwner,
   ViewerVideo,
@@ -100,7 +103,9 @@ export default function HomeScreen() {
   const [listHeight, setListHeight] = useState(height);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
-  const [unreadNotifications, setUnreadNotifications] = useState(0);
+    const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+    const profileOpen = useProfileTarget() !== null;
 
   const reqId = useRef(0);
   const busy = useRef(false);
@@ -387,7 +392,7 @@ export default function HomeScreen() {
               video={item.item.video}
               owner={item.item.owner}
               feed
-              isActive={focused && index === activeIndex}
+              isActive={focused && !notificationsOpen && !profileOpen && index === activeIndex}
             />
           </View>
         );
@@ -452,6 +457,8 @@ export default function HomeScreen() {
       listHeight,
       width,
       focused,
+      notificationsOpen,
+      profileOpen,
       activeIndex,
       insets.top,
       insets.bottom,
@@ -607,7 +614,7 @@ export default function HomeScreen() {
           styles.notificationButton,
           { top: insets.top + 7 },
         ]}
-        onPress={() => router.push('/notifications')}
+                onPress={() => setNotificationsOpen(true)}
         hitSlop={10}
       >
         <MaterialCommunityIcons
@@ -625,6 +632,15 @@ export default function HomeScreen() {
           </View>
         ) : null}
       </Pressable>
+
+      <Modal
+        visible={notificationsOpen}
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={() => setNotificationsOpen(false)}
+      >
+        <NotificationsPanel onClose={() => setNotificationsOpen(false)} />
+      </Modal>
     </View>
   );
 }

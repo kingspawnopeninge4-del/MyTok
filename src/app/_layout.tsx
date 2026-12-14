@@ -3,7 +3,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { View, StyleSheet } from 'react-native';
-
+import ProfileHost from '@/components/profile-host';
 import { AuthProvider } from '@/lib/auth';
 
 const COLORS = {
@@ -131,7 +131,8 @@ export default function RootLayout() {
             href: null,
           }}
         />
-      </Tabs>
+            </Tabs>
+      <ProfileHost />
     </AuthProvider>
   );
 }

@@ -23,6 +23,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/lib/auth';
 import { formatCount } from '@/lib/format';
 import { setRemix } from '@/lib/remix';
+import { openProfile, useProfileTarget } from '@/lib/profile-modal';
 import { supabase } from '@/lib/supabase';
 import { useSoundSync } from '@/lib/use-sound-sync';
 
@@ -131,14 +132,18 @@ export default function VideoViewer({
   video,
   owner,
   onClose,
-  isActive = true,
+    isActive = true,
   feed = false,
+  openCommentsOnStart = false,
+  highlightCommentId = null,
 }: {
   video: ViewerVideo;
   owner: ViewerOwner;
   onClose?: () => void;
   isActive?: boolean;
-  feed?: boolean;
+    feed?: boolean;
+  openCommentsOnStart?: boolean;
+  highlightCommentId?: string | null;
 }) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -520,7 +525,19 @@ export default function VideoViewer({
       // keep what we have
     }
   };
+  const shownProfile = useProfileTarget();
 
+  // Open the creator's profile (an open video is closed first)
+  const openOwner = () => {
+    if (onClose) {
+      onClose();
+      if (shownProfile !== owner.id) {
+        setTimeout(() => openProfile(owner.id), 350);
+      }
+      return;
+    }
+    openProfile(owner.id);
+  };
   const postComment = async () => {
     const text = draft.trim();
     if (text === '' || posting) {
@@ -693,7 +710,7 @@ export default function VideoViewer({
         pointerEvents="box-none"
         style={[styles.info, { paddingBottom: Math.max(4, insets.bottom - 12) }]}
       >
-        <Pressable onPress={() => router.push(`/user/${owner.id}`)} hitSlop={8}>
+                <Pressable onPress={openOwner} hitSlop={8}>
           <Text style={styles.username}>@{owner.username}</Text>
         </Pressable>
         <View style={styles.viewsRow}>
@@ -820,7 +837,12 @@ export default function VideoViewer({
                 </Text>
               }
               renderItem={({ item }) => (
-                <View style={styles.commentRow}>
+                <View
+                  style={[
+                    styles.commentRow,
+                    item.id === highlightCommentId && styles.commentHighlight,
+                  ]}
+                >
                   <Avatar name={item.username} url={item.avatar_url} size={36} />
                   <View style={styles.commentBody}>
                     <Text style={styles.commentUser}>@{item.username}</Text>
@@ -1103,6 +1125,11 @@ const styles = StyleSheet.create({
   commentList: { flex: 1, paddingHorizontal: 14 },
   emptyText: { color: '#888', textAlign: 'center', marginTop: 40 },
   commentRow: { flexDirection: 'row', paddingVertical: 10, gap: 10 },
+    commentHighlight: {
+    backgroundColor: 'rgba(255,45,85,0.18)',
+    borderRadius: 8,
+    paddingHorizontal: 6,
+  },
   commentBody: { flex: 1 },
   commentUser: { color: '#aaa', fontSize: 13, marginBottom: 2 },
   commentText: { color: 'white', fontSize: 15 },

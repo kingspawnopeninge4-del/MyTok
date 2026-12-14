@@ -96,12 +96,24 @@ function mapVideo(
   };
 }
 
-export default function PublicCreatorScreen() {
-  const { id: rawId } = useLocalSearchParams<{ id: string }>();
-  const id = Array.isArray(rawId) ? rawId[0] : rawId;
-
+export function UserProfile({
+  userId: id,
+  onBack,
+}: {
+  userId: string;
+  onBack: () => void;
+}) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+
+  // Close this profile first, then open the chat
+  const openChatThen = (target: {
+    pathname: '/messages';
+    params: { userId: string };
+  }) => {
+    onBack();
+    router.navigate(target);
+  };
   const { height, width } = useWindowDimensions();
   const { session } = useAuth();
 
@@ -423,7 +435,7 @@ export default function PublicCreatorScreen() {
     >
       <View style={styles.header}>
         <Pressable
-          onPress={() => router.back()}
+          onPress={onBack}
           style={styles.back}
           hitSlop={10}
         >
@@ -1017,3 +1029,9 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
 });
+export default function UserRoute() {
+  const { id } = useLocalSearchParams<{ id: string }>();
+  const router = useRouter();
+  const userId = Array.isArray(id) ? id[0] : id;
+  return <UserProfile userId={userId ?? ''} onBack={() => router.back()} />;
+}
